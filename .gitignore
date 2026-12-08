@@ -1,0 +1,9 @@
+# build output (the program is published on the Releases page, not in the repo)
+build/
+dist/
+*.exe
+*.ico
+*.zip
+# per-user settings the widget writes next to the exe
+hwwidget.cfg
+*.bak
