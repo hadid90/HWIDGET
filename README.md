@@ -22,7 +22,7 @@ A small, always-on-top hardware monitor for Windows laptops. Keep it in a corner
 | VRAM, GPU shared memory | NVIDIA driver while active, Windows counters otherwise |
 | RAM, network, disk, battery | Windows |
 
-GPU cards show **Off** when the GPU is switched off (Eco / iGPU-only mode), **Sleeping** when Windows has powered it down, **0%** when it's awake but unused, and **—** when there's no reading. Hover any card for an explanation.
+GPU cards show **Off** when the GPU is switched off (Eco / iGPU-only mode), **Sleeping** when Windows has powered it down, **0%** when it's awake but unused, and **â€”** when there's no reading. Hover any card for an explanation.
 
 ![The same widget at three window sizes](docs/screenshots/sizes.png)
 
@@ -30,11 +30,11 @@ GPU cards show **Off** when the GPU is switched off (Eco / iGPU-only mode), **Sl
 
 1. Download `HWIDGET-<version>.zip` from the [Releases](https://github.com/hadid90/HWIDGET/releases) page and extract it.
 2. Double-click `install.cmd`. No admin rights needed: it installs to `%LOCALAPPDATA%\HWWidget`, adds a Start menu entry and an Installed apps entry, and starts the widget.
-3. The program isn't code-signed, so SmartScreen may warn you: **More info → Run anyway**.
+3. The program isn't code-signed, so SmartScreen may warn you: **More info â†’ Run anyway**.
 
-Right-click the tray icon → **Start with Windows** to launch it at logon. On Lenovo laptops the fan and temperature sensors need admin rights, so the widget asks for elevation once at startup.
+Right-click the tray icon â†’ **Start with Windows** to launch it at logon. On Lenovo laptops the fan and temperature sensors need admin rights, so the widget asks for elevation once at startup.
 
-Uninstall from **Settings → Apps → Installed apps → HWIDGET**, or run `uninstall.cmd`.
+Uninstall from **Settings â†’ Apps â†’ Installed apps â†’ HWIDGET**, or run `uninstall.cmd`.
 
 ## Use
 
@@ -42,15 +42,17 @@ Uninstall from **Settings → Apps → Installed apps → HWIDGET**, or run `uni
 |---|---|
 | Move | Drag the widget |
 | Resize | Drag an edge or corner |
-| Text size | Ctrl + scroll, or right-click → Text size |
+| Text size | Ctrl + scroll, or right-click â†’ Text size |
 | Zoom everything | Ctrl + Shift + scroll |
-| Snap to a size | Right-click → Fit size |
-| Arrange cards | Right-click → Edit cards. Drop on a card to swap, on its side for a new column, on its top/bottom edge for a new row, on the tray to hide |
-| Color a card | Right-click the card → its color menu (swatch, any color, or Heat) |
-| Color scheme | Right-click → Chart colors: Windows accent, Multicolor or Heat |
-| Hide to tray | Hover → ×, or right-click → Hide to tray. Left-click the tray icon to bring it back |
+| Snap to a size | Right-click â†’ Fit size |
+| Arrange cards | Right-click â†’ Edit cards. Drop on a card to swap, on its side for a new column, on its top/bottom edge for a new row, on the tray to hide |
+| Color a card | Right-click the card â†’ its color menu (swatch, any color, or Heat) |
+| Color scheme | Right-click â†’ Chart colors: Windows accent, Multicolor or Heat |
+| Hide to tray | Hover â†’ أ—, or right-click â†’ Hide to tray. Left-click the tray icon to bring it back |
 
-Settings are saved in `hwwidget.cfg` next to the program.
+Settings are saved in `hwwidget.cfg` next to the program. Version, license and links are under right-click → **About HWIDGET**.
+
+![About HWIDGET](docs/screenshots/about.png)
 
 ## Build from source
 
@@ -75,6 +77,6 @@ Pushing a tag like `v7.2` makes the GitHub Actions workflow build the package an
 
 ## License
 
-Copyright © 2026 HadiD90.
+Copyright آ© 2026 HadiD90.
 
 HWIDGET is free software: you can redistribute it and/or modify it under the terms of the [GNU General Public License v3.0](LICENSE) or (at your option) any later version. It is distributed in the hope that it will be useful, but **without any warranty**.
