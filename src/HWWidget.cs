@@ -1563,7 +1563,7 @@ class W : Form {
     int pad = (int)(22 * k), w = (int)(420 * k), y = pad;
     Func<string, float, FontStyle, Color, Label> add = (text, size, style, col) => {
       var l = new Label { Text = text, AutoSize = false, Width = w - 2 * pad, Left = pad, Top = y, ForeColor = col, BackColor = th.Bg, Font = new Font(size >= 14 ? "Segoe UI Semibold" : "Segoe UI", size, style) };
-      using (var g = l.CreateGraphics()) l.Height = (int)Math.Ceiling(g.MeasureString(text, l.Font, l.Width).Height) + 2;
+      l.Height = TextRenderer.MeasureText(text, l.Font, new Size(l.Width, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl).Height + 4; // Labels draw with GDI, so measure with GDI
       f.Controls.Add(l); y = l.Bottom + (int)(6 * k); return l;
     };
     Func<string, string, LinkLabel> link = (text, url) => {
