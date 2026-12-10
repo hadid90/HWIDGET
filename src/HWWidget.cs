@@ -28,11 +28,11 @@ using System.Reflection;
 [assembly: AssemblyDescription("Lightweight always-on-top hardware monitor")]
 [assembly: AssemblyCompany("HadiD90")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 HadiD90. GPL-3.0-or-later.")]
-[assembly: AssemblyVersion("7.2.0.0")]
-[assembly: AssemblyFileVersion("7.2.0.0")]
+[assembly: AssemblyVersion("7.3.0.0")]
+[assembly: AssemblyFileVersion("7.3.0.0")]
 
 static class App {
-  public const string Name = "HWIDGET", Version = "7.2", Author = "HadiD90";
+  public const string Name = "HWIDGET", Version = "7.3", Author = "HadiD90";
   public const string Repo = "https://github.com/hadid90/HWIDGET";
 }
 
@@ -561,6 +561,10 @@ class W : Form {
         else if (k == "layout") layout = v;
         else if (k == "known") known = v;
         else if (k == "colors") colors = v;
+        else if (k == "full" || k == "slim") {
+          var p = v.Split(','); int a, b;
+          if (p.Length == 2 && int.TryParse(p[0], out a) && int.TryParse(p[1], out b) && a > 0 && b > 0) { if (k == "full") fullSz = new Size(a, b); else slimSz = new Size(a, b); }
+        }
         else if (k == "text") { float t; if (float.TryParse(v, NumberStyles.Float, CI, out t)) { ts = Math.Max(0.7f, Math.Min(2.2f, t)); hasText = true; } }
       }
       fitOnStart = !hasText;
@@ -589,6 +593,8 @@ class W : Form {
     try {
       var sb = new StringBuilder();
       sb.Append("x=" + Left + "\ny=" + Top + "\nw=" + ClientSize.Width + "\nh=" + (int)(ClientSize.Height - editBarH) + "\nopacity=" + Opacity.ToString(CI) + "\nmulti=" + (scheme == 1 ? "1" : "0") + "\nscheme=" + (scheme == 2 ? "heat" : scheme == 1 ? "multi" : "accent"));
+      if (!fullSz.IsEmpty) sb.Append("\nfull=" + fullSz.Width + "," + fullSz.Height);
+      if (!slimSz.IsEmpty) sb.Append("\nslim=" + slimSz.Width + "," + slimSz.Height);
       sb.Append("\ntext=" + ts.ToString("0.##", CI) + "\nlayout=");
       for (int i = 0; i < Grid.Count; i++) { if (i > 0) sb.Append('|'); sb.Append(string.Join(",", Grid[i].ToArray())); }
       sb.Append("\nknown=" + string.Join(",", DefaultOrder));
@@ -781,7 +787,7 @@ class W : Form {
     miRunShow = new ToolStripMenuItem("Start visible", null, (s, e) => SetRun(1));
     miRunMin = new ToolStripMenuItem("Start minimized to tray", null, (s, e) => SetRun(2));
     miRun.DropDownItems.AddRange(new ToolStripItem[] { miRunOff, miRunShow, miRunMin });
-    var hint = new ToolStripMenuItem("Drag edges to resize \u00B7 hover a card for details"); hint.Enabled = false;
+    var hint = new ToolStripMenuItem("Drag edges to resize \u00B7 double-click: slim / graphs \u00B7 hover a card for details"); hint.Enabled = false;
     var miAbout = new ToolStripMenuItem("About " + App.Name, null, (s, e) => ShowAbout());
     cm.Items.AddRange(new ToolStripItem[] { miHide, new ToolStripSeparator(), miColor, miEdit, miCards, miQuick, miText, miFit, miOp, miCol, miReset, new ToolStripSeparator(), miTop, miRun, new ToolStripSeparator(), hint, miAbout, new ToolStripMenuItem("Exit", null, (s, e) => ExitApp()) });
     cm.Opening += (s, e) => {
@@ -922,8 +928,39 @@ class W : Form {
       foreach (var h in hits) if (XRect(h.R).Contains(e.Location)) { RemoveKey(h.Key); ApplyLayout(); return; }
       foreach (var c in chips) if (c.Value.Contains(e.X, e.Y - BarTop)) { dragKey = c.Key; dragFromTray = true; dragStart = e.Location; Capture = true; return; }
       foreach (var h in hits) if (h.R.Contains(e.Location)) { dragKey = h.Key; dragFromTray = false; dragStart = e.Location; Capture = true; return; }
-    } else if (hover && CloseRect().Contains(e.Location)) { HideWidget(); return; }
+    } else if (hover && CloseRect().Contains(e.Location)) { HideWidget(); lastDownT = 0; return; }
+    else {
+      // double-click: a second press soon after, close by, with no window move in between (a drag moves it)
+      int now = Environment.TickCount; var sp = Cursor.Position; var dz = SystemInformation.DoubleClickSize;
+      if (lastDownT != 0 && unchecked(now - lastDownT) <= SystemInformation.DoubleClickTime && Math.Abs(sp.X - lastDownPt.X) <= dz.Width && Math.Abs(sp.Y - lastDownPt.Y) <= dz.Height && Location == lastDownLoc) {
+        lastDownT = 0; ToggleSlim(); return;
+      }
+      lastDownT = now; if (lastDownT == 0) lastDownT = 1; lastDownPt = sp; lastDownLoc = Location;
+    }
     Native.ReleaseCapture(); Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); Save();
+  }
+
+  // double-click: slim (values, no graphs) <-> graphs. Each side remembers the size it was left at.
+  int lastDownT; Point lastDownPt, lastDownLoc;
+  Size fullSz = Size.Empty, slimSz = Size.Empty;
+  void ToggleSlim() {
+    if (edit) return;
+    HideTip(); DoLayout();
+    var cur = new Size(ClientSize.Width, (int)(ClientSize.Height - editBarH));
+    if (level == 2) {
+      fullSz = cur;
+      var t = slimSz.IsEmpty ? new Size(cur.Width, FitSize(1).Height) : slimSz;
+      ResizeTo(t.Width, t.Height); DoLayout();
+      if (level == 2) { var f = FitSize(1); ResizeTo(Math.Min(ClientSize.Width, Math.Max(f.Width, MinimumSize.Width)), f.Height); } // text grew since: drop the graphs anyway
+      Toast("Slim");
+    } else {
+      slimSz = cur;
+      var t = fullSz.IsEmpty ? FitSize(2) : fullSz;
+      ResizeTo(t.Width, t.Height); DoLayout();
+      if (level < 2) { var f = FitSize(2); ResizeTo(Math.Max(ClientSize.Width, f.Width), f.Height); } // remembered size too small for graphs now
+      Toast("Graphs");
+    }
+    Save();
   }
   void OnMove(object sender, MouseEventArgs e) {
     if (edit && dragKey != null) {

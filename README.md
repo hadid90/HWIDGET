@@ -42,6 +42,7 @@ Uninstall from **Settings â†’ Apps â†’ Installed apps â†’ HWIDGET
 |---|---|
 | Move | Drag the widget |
 | Resize | Drag an edge or corner |
+| Slim ↔ graphs | Double-click the widget (each mode remembers its own size) |
 | Text size | Ctrl + scroll, or right-click â†’ Text size |
 | Zoom everything | Ctrl + Shift + scroll |
 | Snap to a size | Right-click â†’ Fit size |

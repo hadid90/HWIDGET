@@ -1,5 +1,8 @@
 # Changelog
 
+## 7.3
+- **Double-click to switch** between slim (values only, no graphs) and the full size with graphs. Each mode remembers the size you last left it at, also after a restart (`full=` / `slim=` in the config). A drag, the edges and the close button are not affected.
+
 ## 7.2
 - **About HWIDGET** page (right-click the widget or the tray icon): version, author, GitHub link, license.
 - New name: HWIDGET. The installer renames the Start menu entry and Installed apps entry; settings carry over.
