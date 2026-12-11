@@ -5,7 +5,8 @@
 // GNU General Public License as published by the Free Software Foundation, either version 3 of the
 // License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY.
 // Sensors: CPU/RAM/disk/network (Windows), GPU (NVIDIA NVML, queried only while an app uses the GPU),
-// CPU temp + fans (ASUS ATK ACPI or Lenovo GameZone WMI).
+// CPU temp + fans (ASUS ATK ACPI or Lenovo GameZone WMI). Fallback for anything missing:
+// LibreHardwareMonitor / OpenHardwareMonitor (WMI) or HWiNFO (shared memory), if one of them is running.
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -28,11 +29,11 @@ using System.Reflection;
 [assembly: AssemblyDescription("Lightweight always-on-top hardware monitor")]
 [assembly: AssemblyCompany("HadiD90")]
 [assembly: AssemblyCopyright("Copyright (C) 2026 HadiD90. GPL-3.0-or-later.")]
-[assembly: AssemblyVersion("7.3.0.0")]
-[assembly: AssemblyFileVersion("7.3.0.0")]
+[assembly: AssemblyVersion("7.4.0.0")]
+[assembly: AssemblyFileVersion("7.4.0.0")]
 
 static class App {
-  public const string Name = "HWIDGET", Version = "7.3", Author = "HadiD90";
+  public const string Name = "HWIDGET", Version = "7.4", Author = "HadiD90";
   public const string Repo = "https://github.com/hadid90/HWIDGET";
 }
 
@@ -155,9 +156,10 @@ static class Vendor {
 
 // ASUS ATK ACPI read-only status query (same interface G-Helper uses).
 static class Atk {
-  static IntPtr h = IntPtr.Zero; static bool tried;
+  static IntPtr h = IntPtr.Zero; static bool tried; static int err;
+  public static string Status() { return !tried ? "not tried" : h != IntPtr.Zero ? "open" : "not available (error " + err + ")"; }
   public static int Raw(uint id) {
-    if (!tried) { tried = true; h = Native.CreateFile(@"\\.\ATKACPI", 0xC0000000, 3, IntPtr.Zero, 3, 0x80, IntPtr.Zero); if (h == new IntPtr(-1)) h = IntPtr.Zero; }
+    if (!tried) { tried = true; h = Native.CreateFile(@"\\.\ATKACPI", 0xC0000000, 3, IntPtr.Zero, 3, 0x80, IntPtr.Zero); if (h == new IntPtr(-1)) { err = Marshal.GetLastWin32Error(); h = IntPtr.Zero; } Log.W("ASUS ATKACPI: " + Status()); }
     if (h == IntPtr.Zero) return int.MinValue;
     byte[] a = new byte[16]; BitConverter.GetBytes(0x53545344u).CopyTo(a, 0); BitConverter.GetBytes(8u).CopyTo(a, 4); BitConverter.GetBytes(id).CopyTo(a, 8);
     byte[] o = new byte[16]; uint r = 0;
@@ -176,19 +178,21 @@ static class Atk {
 // Lenovo GameZone WMI (same interface Legion Toolkit / Vantage use). Needs admin.
 static class Lnv {
   public const uint CpuFan = 0x04030001, GpuFan = 0x04030002, CpuTemp = 0x05040000, GpuTemp = 0x05050000;
-  static ManagementObject om; static bool tried; static ManagementBaseObject inp;
+  static ManagementObject om; static bool tried, logged; static ManagementBaseObject inp;
+  public static string Status() { return !tried ? "not tried" : om != null ? "found" : "not found"; }
   public static int Get(uint id) {
     try {
       if (!tried) {
         tried = true;
         using (var s = new ManagementObjectSearcher(@"root\WMI", "SELECT * FROM LENOVO_OTHER_METHOD")) foreach (ManagementObject o in s.Get()) { om = o; break; }
         if (om != null) inp = om.GetMethodParameters("GetFeatureValue");
+        Log.W("Lenovo LENOVO_OTHER_METHOD: " + Status());
       }
       if (om == null) return -1;
       inp["IDs"] = id;
       var outp = om.InvokeMethod("GetFeatureValue", inp, null);
       return Convert.ToInt32(outp["value"]);
-    } catch { return -1; }
+    } catch (Exception e) { if (!logged) { logged = true; Log.Ex("Lenovo GetFeatureValue", e); } return -1; }
   }
 }
 
@@ -196,7 +200,7 @@ class Theme { public bool Light; public Color Bg, Card, Border, Label, Value, Gr
 
 class Metric {
   public string Key, Name, Short, Long, Desc, Wide, Typ;     // Wide: widest short value (sets the minimum card width); Typ: typical full value
-  public string Val = "\u2014", VShort, Sub = "", SubShort = "", Why = "";
+  public string Val = "\u2014", VShort, Sub = "", SubShort = "", Why = "", Src = ""; // Src: fallback tool the reading came from
   public Color Col, Custom; public bool HasCustom, HeatOn;     // HeatOn: this card uses heat colors whatever the chart scheme
   public float HeatCool, HeatHot; public string HeatNote = ""; // chart value where the color is fully cyan / fully red
   public float[] H = Blank(100), H2;                          // NaN = no reading (gap in the chart)
@@ -306,6 +310,7 @@ class W : Form {
 
   public W() {
     cfg = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "hwwidget.cfg");
+    Log.Init(Path.GetDirectoryName(cfg));
     FormBorderStyle = FormBorderStyle.None; TopMost = true; ShowInTaskbar = false; DoubleBuffered = true; ResizeRedraw = true; KeyPreview = true;
     StartPosition = FormStartPosition.Manual; Text = "HW Widget"; AutoScaleMode = AutoScaleMode.None;
     using (var g = Graphics.FromHwnd(IntPtr.Zero)) dpiS = g.DpiX / 96f;
@@ -380,6 +385,7 @@ class W : Form {
     if (nvIds.Count == 0) try { using (var s = new ManagementObjectSearcher("SELECT PNPDeviceID FROM Win32_VideoController WHERE Name LIKE '%NVIDIA%'")) foreach (ManagementObject o in s.Get()) { var id = o["PNPDeviceID"] as string; if (id != null) nvIds.Add(id); } } catch { }
 
     allowShow = !StartMin;
+    if (Log.On) LogStart();
     BuildMenu(); BuildTray(); BuildTip();
     MouseDown += OnDown;
     MouseMove += OnMove;
@@ -396,6 +402,56 @@ class W : Form {
     };
     T.Start();
     Sample();
+    if (ReportPath != null) { var rt = new Timer { Interval = 5000 }; rt.Tick += (s, e) => { rt.Stop(); SaveReport(); ExitApp(); }; rt.Start(); }
+  }
+
+  void LogStart() {
+    Log.W("==== start ====\r\n" + Log.Env());
+    Log.W("counters: cpu " + (cpu != null) + ", disk " + (dRead != null) + ", cpu clock " + (cpuFreq != null) + ", cpu power (Energy Meter) " + (cpuPkg != null) + ", battery WMI " + (batQ != null));
+    Log.W("NVIDIA devices in registry: " + (nvIds.Count == 0 ? "none" : string.Join(", ", nvIds.ToArray())));
+  }
+  public static bool debugArg; public static string ReportPath; // --report[=file]: write a diagnostics report and exit
+  void SetDebug(bool on) {
+    if (on == Log.On) return;
+    if (!on) Log.W("debug logging turned off");
+    Log.On = on; Save();
+    if (on) { LogStart(); Atk.Raw(0); Lnv.Get(0); Toast("Debug log on"); } else Toast("Debug log off");
+  }
+  // one text file with everything needed to fix a problem on a PC we can't test on
+  void SaveReport() {
+    try {
+      var sb = new StringBuilder("HWIDGET diagnostics report, " + DateTime.Now.ToString("yyyy-MM-dd HH:mm", CI) + "\r\n\r\n");
+      sb.Append(Log.Env());
+      sb.Append("\r\nSensor sources\r\n");
+      sb.Append("  Windows counters: cpu " + (cpu != null) + ", disk " + (dRead != null) + ", cpu clock " + (cpuFreq != null) + ", cpu power (Energy Meter) " + (cpuPkg != null) + ", battery WMI " + (batQ != null) + "\r\n");
+      sb.Append("  ASUS ATKACPI: " + Atk.Status() + "   Lenovo WMI: " + Lnv.Status() + "\r\n");
+      sb.Append("  NVIDIA: state " + gs + ", devices " + (nvIds == null ? 0 : nvIds.Count) + ", NVML " + (nvOk ? "ready" : nvMissing ? "nvml.dll missing" : "not started") + ", LUID " + (nvLuid ?? "-") + "\r\n");
+      Ext.Refresh(); sb.Append("  Fallback tool: " + Ext.Status() + "\r\n");
+      foreach (var r in Ext.All()) sb.Append("    " + r.Dev + " " + r.Kind + " '" + r.Label + "' = " + r.V.ToString("0.##", CI) + "\r\n");
+      sb.Append("\r\nCards\r\n");
+      foreach (var k in DefaultOrder) { var m = MK[k]; sb.Append("  " + m.Long + ": " + m.Val + (m.Sub.Length > 0 ? "  (" + m.Sub + ")" : "") + (m.Src.Length > 0 ? "  [from " + m.Src + "]" : "") + (m.Why.Length > 0 ? "  -- " + m.Why : "") + "\r\n"); }
+      sb.Append("\r\nSettings (" + cfg + ")\r\n"); try { sb.Append(File.ReadAllText(cfg)).Append("\r\n"); } catch { sb.Append("  (none)\r\n"); }
+      if (Log.PathName != null && File.Exists(Log.PathName)) {
+        var lines = File.ReadAllLines(Log.PathName); int from = Math.Max(0, lines.Length - 400);
+        sb.Append("\r\nDebug log, last " + (lines.Length - from) + " lines\r\n");
+        for (int i = from; i < lines.Length; i++) sb.Append(lines[i]).Append("\r\n");
+      } else sb.Append("\r\nDebug log: off. Turn on Diagnostics \u2192 Debug logging, use the widget until the problem shows, then save the report again.\r\n");
+      string dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+      string fn = Path.Combine(dir, "HWIDGET-report-" + Environment.MachineName + "-" + DateTime.Now.ToString("yyyyMMdd-HHmm", CI) + ".txt");
+      if (ReportPath != null && ReportPath.Length > 0) fn = Path.GetFullPath(ReportPath);
+      File.WriteAllText(fn, sb.ToString(), Encoding.UTF8);
+      if (ReportPath == null || ReportPath.Length == 0) Process.Start("explorer.exe", "/select,\"" + fn + "\"");
+    } catch (Exception e) { Log.Ex("SaveReport", e); MessageBox.Show("Couldn't save the report: " + e.Message, App.Name); }
+  }
+  ToolStripMenuItem DiagMenu() {
+    var d = new ToolStripMenuItem("Diagnostics");
+    var on = new ToolStripMenuItem("Debug logging", null, (s, e) => SetDebug(!Log.On));
+    var rep = new ToolStripMenuItem("Save diagnostics report (to Desktop)", null, (s, e) => SaveReport());
+    var open = new ToolStripMenuItem("Open log folder", null, (s, e) => { try { Process.Start("explorer.exe", "\"" + Path.GetDirectoryName(cfg) + "\""); } catch { } });
+    var hint = new ToolStripMenuItem("Send the report file to get a problem fixed"); hint.Enabled = false;
+    d.DropDownItems.AddRange(new ToolStripItem[] { on, rep, open, new ToolStripSeparator(), hint });
+    d.DropDownOpening += (s, e) => { on.Checked = Log.On; };
+    return d;
   }
 
   // ---- fonts & measuring ----
@@ -565,6 +621,7 @@ class W : Form {
           var p = v.Split(','); int a, b;
           if (p.Length == 2 && int.TryParse(p[0], out a) && int.TryParse(p[1], out b) && a > 0 && b > 0) { if (k == "full") fullSz = new Size(a, b); else slimSz = new Size(a, b); }
         }
+        else if (k == "debug") Log.On = Log.On || v == "1";
         else if (k == "text") { float t; if (float.TryParse(v, NumberStyles.Float, CI, out t)) { ts = Math.Max(0.7f, Math.Min(2.2f, t)); hasText = true; } }
       }
       fitOnStart = !hasText;
@@ -590,6 +647,7 @@ class W : Form {
     } catch { }
   }
   void Save() {
+    if (ReportPath != null) return; // a report run never touches the settings
     try {
       var sb = new StringBuilder();
       sb.Append("x=" + Left + "\ny=" + Top + "\nw=" + ClientSize.Width + "\nh=" + (int)(ClientSize.Height - editBarH) + "\nopacity=" + Opacity.ToString(CI) + "\nmulti=" + (scheme == 1 ? "1" : "0") + "\nscheme=" + (scheme == 2 ? "heat" : scheme == 1 ? "multi" : "accent"));
@@ -600,6 +658,7 @@ class W : Form {
       sb.Append("\nknown=" + string.Join(",", DefaultOrder));
       var cl = new List<string>(); foreach (var k in DefaultOrder) { var m = MK[k]; if (m.HeatOn) cl.Add(k + ":heat"); else if (m.HasCustom) cl.Add(k + ":#" + m.Custom.R.ToString("X2") + m.Custom.G.ToString("X2") + m.Custom.B.ToString("X2")); }
       sb.Append("\ncolors=" + string.Join(",", cl.ToArray()));
+      if (Log.On && !debugArg) sb.Append("\ndebug=1");
       File.WriteAllText(cfg, sb.ToString());
     } catch { }
   }
@@ -789,7 +848,7 @@ class W : Form {
     miRun.DropDownItems.AddRange(new ToolStripItem[] { miRunOff, miRunShow, miRunMin });
     var hint = new ToolStripMenuItem("Drag edges to resize \u00B7 double-click: slim / graphs \u00B7 hover a card for details"); hint.Enabled = false;
     var miAbout = new ToolStripMenuItem("About " + App.Name, null, (s, e) => ShowAbout());
-    cm.Items.AddRange(new ToolStripItem[] { miHide, new ToolStripSeparator(), miColor, miEdit, miCards, miQuick, miText, miFit, miOp, miCol, miReset, new ToolStripSeparator(), miTop, miRun, new ToolStripSeparator(), hint, miAbout, new ToolStripMenuItem("Exit", null, (s, e) => ExitApp()) });
+    cm.Items.AddRange(new ToolStripItem[] { miHide, new ToolStripSeparator(), miColor, miEdit, miCards, miQuick, miText, miFit, miOp, miCol, miReset, new ToolStripSeparator(), miTop, miRun, new ToolStripSeparator(), hint, DiagMenu(), miAbout, new ToolStripMenuItem("Exit", null, (s, e) => ExitApp()) });
     cm.Opening += (s, e) => {
       HideTip();
       if (dragKey != null) { e.Cancel = true; return; }
@@ -826,6 +885,7 @@ class W : Form {
     var sb = new StringBuilder(m.Long + ":  " + (m.Val == DASH ? "no reading" : m.Val));
     sb.Append('\n').Append(m.Desc);
     if (m.Why.Length > 0) sb.Append("\n\n").Append(m.Why);
+    if (m.Src.Length > 0 && !m.Dim) sb.Append("\n\nRead from ").Append(m.Src).Append(" (fallback: this PC's own sensor isn't supported).");
     if (UsesHeat(m) && m.HeatNote.Length > 0) sb.Append("\n\nHeat colors: ").Append(m.HeatNote).Append('.');
     if (m.Range && !float.IsNaN(m.Min)) sb.Append("\n\nThe second line is the lowest and highest since the widget started (right-click \u2192 Reset min / max).");
     return sb.ToString();
@@ -1098,7 +1158,7 @@ class W : Form {
     var r1 = new ToolStripMenuItem("Start visible", null, (s, e) => SetRun(1));
     var r2 = new ToolStripMenuItem("Start minimized to tray", null, (s, e) => SetRun(2));
     tRun.DropDownItems.AddRange(new ToolStripItem[] { r0, r1, r2 });
-    tm.Items.AddRange(new ToolStripItem[] { tShow, tCustom, tReset, tRun, new ToolStripSeparator(), new ToolStripMenuItem("About " + App.Name, null, (s, e) => ShowAbout()), new ToolStripMenuItem("Exit", null, (s, e) => ExitApp()) });
+    tm.Items.AddRange(new ToolStripItem[] { tShow, tCustom, tReset, tRun, new ToolStripSeparator(), DiagMenu(), new ToolStripMenuItem("About " + App.Name, null, (s, e) => ShowAbout()), new ToolStripMenuItem("Exit", null, (s, e) => ExitApp()) });
     tm.Opening += (s, e) => { int rm = RunMode(); r0.Checked = rm == 0; r1.Checked = rm == 1; r2.Checked = rm == 2; };
     tm.Renderer = new MenuR(th);
     ni = new NotifyIcon { ContextMenuStrip = tm, Text = "HW Widget" };
@@ -1141,8 +1201,8 @@ class W : Form {
   }
   string SensorWhy() {
     if (Vendor.Lenovo && !Vendor.Admin) return "Lenovo's fan and temperature sensors need admin rights. Restart the widget and accept the Windows prompt.";
-    if (!Vendor.Asus && !Vendor.Lenovo) return "Fan and temperature sensors are read on ASUS and Lenovo laptops only.";
-    return "This laptop doesn't report this sensor to Windows.";
+    if (!Vendor.Asus && !Vendor.Lenovo) return "Fan and temperature sensors are built in for ASUS and Lenovo laptops only. On other PCs, run LibreHardwareMonitor or HWiNFO (Settings \u2192 Shared Memory Support) and the widget picks the readings up.";
+    return "This laptop doesn't report this sensor to Windows. Running LibreHardwareMonitor or HWiNFO (with Shared Memory Support) can fill it in.";
   }
   void Fan(Metric m, int rpm) {
     if (rpm < 0) { m.Push(float.NaN); m.None(SensorWhy()); return; }
@@ -1161,6 +1221,13 @@ class W : Form {
     m.Push(mhz * 100f / max);
     m.Set(mhz >= 1000 ? (mhz / 1000f).ToString("0.00", CI) + " GHz" : mhz.ToString("0", CI) + " MHz", null);
   }
+  // built-in reading first; if it has none, ask the fallback tool (LibreHardwareMonitor / HWiNFO), if one is running
+  float Fb(Metric m, float built, Func<float> ext) {
+    if (built > 0) { m.Src = ""; return built; }
+    float v = float.NaN; try { v = ext(); } catch (Exception e) { Log.Ex("fallback " + m.Key, e); }
+    if (!float.IsNaN(v) && v > 0) { m.Src = Ext.Source; return v; }
+    m.Src = ""; return built;
+  }
   int CpuTemp() { return Vendor.Asus ? Atk.Temp(0x00120094) : Vendor.Lenovo ? Lnv.Get(Lnv.CpuTemp) : -1; }
   int CpuFan() { return Vendor.Asus ? Atk.Fan(0x00110013) : Vendor.Lenovo ? Lnv.Get(Lnv.CpuFan) : -1; }
   int GpuFan() { return Vendor.Asus ? Atk.Fan(0x00110014) : Vendor.Lenovo ? Lnv.Get(Lnv.GpuFan) : -1; }
@@ -1174,6 +1241,7 @@ class W : Form {
 
     var cp = MK["cpupwr"]; float w = -1;
     try { if (cpuPkg != null) w = cpuPkg.NextValue() / 1000f; } catch { }
+    if (w <= 0) { float f = Fb(cp, -1, Ext.CpuPower); if (f > 0) w = f; } else cp.Src = "";
     if (w >= 0) {
       cpuPMax = Math.Max(cpuPMax, w); cp.Push(w * 100f / cpuPMax); cp.Track(w);
       cp.Set((w < 100 ? w.ToString("0.0", CI) : w.ToString("0", CI)) + " W", w.ToString("0", CI) + " W"); MinMax(cp, " W");
@@ -1190,9 +1258,10 @@ class W : Form {
     }
     SampleGpu();
     SampleExtra();
-    Temp(MK["cputemp"], CpuTemp(), SensorWhy());
-    Fan(MK["cpufan"], CpuFan());
-    Fan(MK["gpufan"], GpuFan());
+    Temp(MK["cputemp"], Fb(MK["cputemp"], CpuTemp(), Ext.CpuTemp), SensorWhy());
+    Fan(MK["cpufan"], (int)Fb(MK["cpufan"], CpuFan(), Ext.CpuFan));
+    Fan(MK["gpufan"], (int)Fb(MK["gpufan"], GpuFan(), Ext.GpuFan));
+    if (Log.On && tick % 10 == 1) LogValues();
   }
 
   // ---- GPU ----
@@ -1204,6 +1273,7 @@ class W : Form {
     if (was && !now) GpuDetach();                       // switched off (Eco) or disabled
     if (now && (!was || ((nvLuid == null || gDed == null) && (DateTime.Now - attachT).TotalSeconds > 5))) GpuAttach(); // (re)appeared
     if (s == Gs.Unused && OthersOnGpu()) s = Gs.Active;
+    if (s != gs) Log.W("NVIDIA GPU state " + gs + " -> " + s + " (devices: " + nvIds.Count + ")");
     gs = s;
   }
   void GpuAttach() {
@@ -1234,7 +1304,8 @@ class W : Form {
         nvLimT = DateTime.Now; return true;
       }
       if (rc == 0) Nvml.nvmlShutdown();
-    } catch (DllNotFoundException) { nvMissing = true; }
+      Log.W("NVML init rc=" + rc);
+    } catch (DllNotFoundException) { nvMissing = true; Log.W("nvml.dll not found"); }
     catch (EntryPointNotFoundException) { nvMissing = true; }
     catch { }
     nvRetry = DateTime.Now.AddSeconds(5);
@@ -1282,6 +1353,7 @@ class W : Form {
     UpdateGpuState();
     var gl = MK["gpu"]; var gp = MK["gpupwr"]; var gt = MK["gputemp"]; var gc = MK["gpuclk"]; var vr = MK["vram"]; var lm = MK["gpulim"];
     if (gs == Gs.Active && NvReady() && PollNvml(gl, gp, gt, gc, vr, lm)) return;
+    if (gs == Gs.None && ExtGpu(gl, gp, gt, gc, vr, lm)) return;
     string w = GpuWhy(), ws = GpuWhyShort();
     switch (gs) {
       case Gs.Off: gl.Push(0); gl.State("Off", w); break;
@@ -1296,6 +1368,29 @@ class W : Form {
     gc.Push(float.NaN); gc.None(ws);
     if (gs >= Gs.Sleeping) VramFromWindows(vr, ws); else { vr.Push(float.NaN); vr.None(ws); }
     lm.Push(float.NaN); lm.None(ws);
+  }
+  // no NVIDIA GPU (AMD / Intel graphics): take GPU readings from the fallback tool, if one is running
+  bool ExtGpu(Metric gl, Metric gp, Metric gt, Metric gc, Metric vr, Metric lm) {
+    float ld = Ext.GpuLoad(), tp = Ext.GpuTemp(), pw = Ext.GpuPower(), ck = Ext.GpuClock();
+    if (float.IsNaN(ld) && float.IsNaN(tp) && float.IsNaN(pw) && float.IsNaN(ck)) return false;
+    string src = Ext.Source, no = src + " doesn't report this for your GPU.";
+    gl.Src = src; gp.Src = src; gt.Src = src; gc.Src = src;
+    if (!float.IsNaN(ld)) { ld = Math.Min(100, ld); gl.Push(ld); gl.Set(ld.ToString("0", CI) + "%", null); } else { gl.Push(0); gl.Set("0%", null); }
+    if (!float.IsNaN(pw)) { gpExtMax = Math.Max(gpExtMax, pw); gp.Push(pw * 100f / gpExtMax); gp.Track(pw); gp.Set(pw.ToString("0.0", CI) + " W", pw.ToString("0", CI) + " W"); MinMax(gp, " W"); }
+    else { gp.Push(float.NaN); gp.None(no); }
+    Temp(gt, float.IsNaN(tp) ? -1 : tp, no);
+    if (!float.IsNaN(ck)) gpuClkMax = Math.Max(gpuClkMax, ck);
+    Clock(gc, float.IsNaN(ck) ? -1 : ck, gpuClkMax, no);
+    vr.Push(float.NaN); vr.None("VRAM is read for NVIDIA GPUs only.");
+    lm.Push(float.NaN); lm.None("The limit reason is read for NVIDIA GPUs only.");
+    return true;
+  }
+  float gpExtMax = 30f;
+  void LogValues() {
+    var sb = new StringBuilder("values:");
+    foreach (var k in DefaultOrder) { var m = MK[k]; sb.Append("  " + k + "=" + m.Val + (m.Src.Length > 0 ? "[" + m.Src + "]" : "")); }
+    sb.Append("  gpu-state=" + gs);
+    Log.W(sb.ToString());
   }
   bool PollNvml(Metric gl, Metric gp, Metric gt, Metric gc, Metric vr, Metric lm) {
     Nvml.Util ut; int rc = Nvml.nvmlDeviceGetUtilizationRates(dev, out ut);
@@ -1617,6 +1712,7 @@ class W : Form {
     y = Math.Max(logo.Bottom, t2.Bottom) + (int)(16 * k);
     add("A small, always-on-top hardware monitor for Windows laptops. Watch CPU and GPU load, power, temperatures, clocks, fans, RAM and VRAM, network, disk and battery while you game or run AI models.", 9.5f, FontStyle.Regular, th.Value);
     add("It never wakes a sleeping NVIDIA GPU: the driver is only asked for readings while an app is already using the GPU. Fan and CPU temperature readings come from the laptop's own controller (ASUS ATK ACPI, Lenovo GameZone WMI).", 9f, FontStyle.Regular, th.Label);
+    add("On other PCs, missing readings can come from LibreHardwareMonitor or HWiNFO (Shared Memory Support) if one of them is running. Problems? Right-click \u2192 Diagnostics \u2192 Save diagnostics report, and attach the file to an issue.", 9f, FontStyle.Regular, th.Label);
     add("No internet access, no telemetry, no ads. Settings are kept in hwwidget.cfg next to the program.", 9f, FontStyle.Regular, th.Label);
     y += (int)(4 * k);
     link("Source code and releases on GitHub", App.Repo);
@@ -1639,24 +1735,161 @@ class W : Form {
     foreach (var a in args) {
       if (a.Equals("--minimized", StringComparison.OrdinalIgnoreCase)) StartMin = true;
       if (a.Equals("--noelevate", StringComparison.OrdinalIgnoreCase)) noElevate = true;
+      if (a.Equals("--debug", StringComparison.OrdinalIgnoreCase)) { Log.On = true; debugArg = true; }
+      if (a.StartsWith("--report", StringComparison.OrdinalIgnoreCase)) { ReportPath = a.Length > 9 ? a.Substring(9).Trim('"') : ""; StartMin = true; }
     }
-    System.Threading.Mutex mx; bool created;
-    try { mx = new System.Threading.Mutex(true, "HWWidget_SingleInstance", out created); }
+    System.Threading.Mutex mx = null; bool created = true;
+    if (ReportPath == null) try { mx = new System.Threading.Mutex(true, "HWWidget_SingleInstance", out created); }
     catch { mx = null; created = false; } // an admin instance owns it
-    if (!created) { IntPtr h = Native.FindWindow(null, "HW Widget"); if (h != IntPtr.Zero) Native.PostMessage(h, 0x8001, IntPtr.Zero, IntPtr.Zero); return; }
+    if (ReportPath == null && !created) { IntPtr h = Native.FindWindow(null, "HW Widget"); if (h != IntPtr.Zero) Native.PostMessage(h, 0x8001, IntPtr.Zero, IntPtr.Zero); return; }
     Vendor.Detect();
-    if (Vendor.Lenovo && !Vendor.IsAdmin() && !noElevate) { // Lenovo sensors need admin: relaunch elevated once
+    if (Vendor.Lenovo && !Vendor.IsAdmin() && !noElevate && ReportPath == null) { // Lenovo sensors need admin: relaunch elevated once
       mx.ReleaseMutex(); mx.Dispose();
       try {
-        Process.Start(new ProcessStartInfo(Application.ExecutablePath, (StartMin ? "--minimized " : "") + "--noelevate") { Verb = "runas", UseShellExecute = true });
+        Process.Start(new ProcessStartInfo(Application.ExecutablePath, (StartMin ? "--minimized " : "") + (debugArg ? "--debug " : "") + "--noelevate") { Verb = "runas", UseShellExecute = true });
         return;
       } catch { mx = new System.Threading.Mutex(true, "HWWidget_SingleInstance", out created); } // UAC declined: run without fan/temp sensors
     }
     try { Native.SetProcessDPIAware(); } catch { }
+    Log.Init(Path.GetDirectoryName(Application.ExecutablePath));
+    // crashes are always written to the log, even with debug logging off
+    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+    Application.ThreadException += (s, e) => { bool o = Log.On; Log.On = true; Log.Ex("UI thread", e.Exception); Log.On = o; };
+    AppDomain.CurrentDomain.UnhandledException += (s, e) => { Log.On = true; Log.W("CRASH: " + e.ExceptionObject); };
     Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
     Application.Run(new W()); Atk.Close(); GC.KeepAlive(mx);
   }
 }
+// ---- fallback sensors: LibreHardwareMonitor / OpenHardwareMonitor (WMI) or HWiNFO (shared memory) ----
+// Used only for readings the built-in readers can't get on this PC. Nothing is installed or started:
+// if one of these tools is running, its readings are picked up. Order: LibreHardwareMonitor, OpenHardwareMonitor, HWiNFO.
+class ExtR { public string Dev, Kind, Label; public float V; } // Dev: cpu / gpu / other; Kind: temp / fan / power / load / clock
+static class Ext {
+  public static string Source = "";                 // name of the tool in use, "" = none found
+  static List<ExtR> rs = new List<ExtR>();
+  static DateTime scanT = DateTime.MinValue, readT = DateTime.MinValue;
+  static string lastErr = "";
+  public static string Status() {
+    if (Source.Length > 0) return Source + " (" + rs.Count + " readings)";
+    return "none running" + (lastErr.Length > 0 ? " (" + lastErr + ")" : "");
+  }
+  public static List<ExtR> All() { Refresh(); return rs; }
+  // read at most once per second; look for a source again every 15 s while none is found
+  public static void Refresh() {
+    if ((DateTime.Now - readT).TotalMilliseconds < 800) return;
+    readT = DateTime.Now;
+    if (Source.Length == 0 && (DateTime.Now - scanT).TotalSeconds < 15) return;
+    scanT = DateTime.Now;
+    var n = new List<ExtR>(); string src = "";
+    if (Wmi(@"root\LibreHardwareMonitor", n)) src = "LibreHardwareMonitor";
+    else if (Wmi(@"root\OpenHardwareMonitor", n)) src = "OpenHardwareMonitor";
+    else if (Hwinfo(n)) src = "HWiNFO";
+    if (src != Source) Log.W("fallback sensor source: " + (src.Length > 0 ? src + ", " + n.Count + " readings" : "none") + (lastErr.Length > 0 ? " (" + lastErr + ")" : ""));
+    if (src != Source && src.Length > 0 && Log.On) foreach (var r in n) Log.W("  " + r.Dev + " " + r.Kind + " '" + r.Label + "' = " + r.V.ToString("0.##", CultureInfo.InvariantCulture));
+    Source = src; rs = n;
+  }
+
+  static bool Wmi(string ns, List<ExtR> o) {
+    try {
+      var scope = new ManagementScope(ns); scope.Connect();
+      using (var s = new ManagementObjectSearcher(scope, new ObjectQuery("SELECT Name, SensorType, Value, Parent FROM Sensor"))) {
+        foreach (ManagementObject m in s.Get()) {
+          string ty = (m["SensorType"] as string) ?? "", par = ((m["Parent"] as string) ?? "").ToLowerInvariant(), kind = null;
+          if (ty == "Temperature") kind = "temp"; else if (ty == "Fan") kind = "fan"; else if (ty == "Power") kind = "power"; else if (ty == "Load") kind = "load"; else if (ty == "Clock") kind = "clock";
+          if (kind == null || m["Value"] == null) continue;
+          string dev = par.Contains("cpu") ? "cpu" : par.Contains("gpu") ? "gpu" : "other";
+          o.Add(new ExtR { Dev = dev, Kind = kind, Label = (m["Name"] as string) ?? "", V = Convert.ToSingle(m["Value"]) });
+        }
+      }
+      return o.Count > 0;
+    } catch (Exception e) { if (!(e is ManagementException)) lastErr = e.GetType().Name; o.Clear(); return false; }
+  }
+
+  // HWiNFO "Shared Memory Support" (Settings). In the free version it switches itself off after 12 hours.
+  static bool Hwinfo(List<ExtR> o) {
+    try {
+      using (var mm = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting("Global\\HWiNFO_SENS_SM2", System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read))
+      using (var v = mm.CreateViewAccessor(0, 0, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read)) {
+        if (v.ReadUInt32(0) != 0x53695748) { lastErr = "HWiNFO shared memory is off"; return false; } // "HWiS"; "DEAD" when switched off
+        uint sOff = v.ReadUInt32(20), sSize = v.ReadUInt32(24), sNum = v.ReadUInt32(28), rOff = v.ReadUInt32(32), rSize = v.ReadUInt32(36), rNum = v.ReadUInt32(40);
+        if (sNum > 4096 || rNum > 65536) return false;
+        var names = new string[sNum];
+        for (uint i = 0; i < sNum; i++) names[i] = Str(v, sOff + i * sSize + 8, 128);
+        for (uint i = 0; i < rNum; i++) {
+          long b = rOff + i * rSize; uint t = v.ReadUInt32(b), si = v.ReadUInt32(b + 4);
+          string kind = t == 1 ? "temp" : t == 3 ? "fan" : t == 5 ? "power" : t == 6 ? "clock" : t == 7 ? "load" : null;
+          if (kind == null) continue;
+          string sn = si < sNum ? names[si].ToLowerInvariant() : "", label = Str(v, b + 12, 128);
+          string dev = sn.StartsWith("cpu") ? "cpu" : sn.StartsWith("gpu") ? "gpu" : "other";
+          o.Add(new ExtR { Dev = dev, Kind = kind, Label = label, V = (float)v.ReadDouble(b + 284) });
+        }
+      }
+      return o.Count > 0;
+    } catch (FileNotFoundException) { return false; }
+    catch (Exception e) { lastErr = "HWiNFO: " + e.GetType().Name; o.Clear(); return false; }
+  }
+  static string Str(System.IO.MemoryMappedFiles.MemoryMappedViewAccessor v, long at, int max) {
+    var b = new byte[max]; v.ReadArray(at, b, 0, max); int n = Array.IndexOf(b, (byte)0); if (n < 0) n = max;
+    return Encoding.Default.GetString(b, 0, n);
+  }
+
+  // first reading whose label contains one of the words, tried in order; dev "" = any device
+  public static float Find(string dev, string kind, params string[] words) {
+    var all = All(); if (all.Count == 0) return float.NaN;
+    foreach (var w in words) foreach (var r in all)
+      if (r.Kind == kind && (dev.Length == 0 || r.Dev == dev) && r.Label.IndexOf(w, StringComparison.OrdinalIgnoreCase) >= 0 && !float.IsNaN(r.V) && r.V > 0) return r.V;
+    return float.NaN;
+  }
+  public static float CpuTemp() {
+    float t = Find("cpu", "temp", "CPU Package", "Tctl/Tdie", "Tdie", "Tctl", "Core Max", "CPU Die", "Core (", "Package", "Core");
+    return float.IsNaN(t) ? Find("", "temp", "CPU Package", "CPU") : t;
+  }
+  public static float CpuPower() { return Find("cpu", "power", "CPU Package Power", "Package", "CPU Cores", "CPU"); }
+  public static float CpuFan() {
+    float f = Find("", "fan", "CPU", "Processor");
+    if (!float.IsNaN(f)) return f;
+    foreach (var r in All()) if (r.Kind == "fan" && r.Dev == "other" && r.V > 0 && r.Label.IndexOf("GPU", StringComparison.OrdinalIgnoreCase) < 0) return r.V; // first board fan
+    return float.NaN;
+  }
+  public static float GpuFan() { return Find("", "fan", "GPU"); }
+  public static float GpuTemp() { return Find("gpu", "temp", "GPU Temperature", "GPU Core", "Edge", "GPU"); }
+  public static float GpuLoad() { return Find("gpu", "load", "GPU Core Load", "GPU Utilization", "GPU Core", "GPU D3D Usage", "D3D 3D", "GPU"); }
+  public static float GpuPower() { return Find("gpu", "power", "GPU Power", "Total Board Power", "GPU Package", "GPU ASIC Power", "GPU"); }
+  public static float GpuClock() { return Find("gpu", "clock", "GPU Clock", "GPU Core", "GPU"); }
+}
+
+// ---- debug log: turned on from the menu (Debug logging) or with --debug; kept next to the settings ----
+static class Log {
+  public static bool On; public static string PathName;
+  static readonly object lk = new object();
+  public static void Init(string dir) { PathName = Path.Combine(dir, "hwwidget-debug.log"); }
+  public static void W(string s) {
+    if (!On || PathName == null) return;
+    lock (lk) {
+      try {
+        var fi = new FileInfo(PathName);
+        if (fi.Exists && fi.Length > 4 * 1024 * 1024) { File.Copy(PathName, PathName + ".old", true); File.Delete(PathName); }
+        File.AppendAllText(PathName, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture) + "  " + s + "\r\n");
+      } catch { }
+    }
+  }
+  public static void Ex(string where, Exception e) { W("ERROR in " + where + ": " + e); }
+  // a description of this PC that helps fix problems on machines we can't test on
+  public static string Env() {
+    var sb = new StringBuilder();
+    sb.Append(App.Name + " " + App.Version + "  exe: " + Application.ExecutablePath + "\r\n");
+    try { using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion")) sb.Append("Windows: " + (Convert.ToInt32(k.GetValue("CurrentBuild")) >= 22000 ? ((string)k.GetValue("ProductName")).Replace("Windows 10", "Windows 11") : k.GetValue("ProductName")) + " " + k.GetValue("DisplayVersion") + " build " + k.GetValue("CurrentBuild") + "." + k.GetValue("UBR") + (Environment.Is64BitOperatingSystem ? " x64" : " x86") + "\r\n"); } catch { }
+    try { using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full")) sb.Append(".NET Framework release: " + k.GetValue("Release") + "  CLR " + Environment.Version + "\r\n"); } catch { }
+    try { using (var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS")) sb.Append("PC: " + k.GetValue("SystemManufacturer") + " / " + k.GetValue("SystemProductName") + " / board " + k.GetValue("BaseBoardManufacturer") + " " + k.GetValue("BaseBoardProduct") + " / BIOS " + k.GetValue("BIOSVersion") + "\r\n"); } catch { }
+    try { using (var k = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0")) sb.Append("CPU: " + ((k.GetValue("ProcessorNameString") as string) ?? "").Trim() + "  (" + Environment.ProcessorCount + " threads)\r\n"); } catch { }
+    try { using (var s = new ManagementObjectSearcher("SELECT Name, DriverVersion, PNPDeviceID FROM Win32_VideoController")) foreach (ManagementObject o in s.Get()) sb.Append("GPU: " + o["Name"] + "  driver " + o["DriverVersion"] + "  " + o["PNPDeviceID"] + "\r\n"); } catch (Exception e) { sb.Append("GPU query failed: " + e.Message + "\r\n"); }
+    try { var ps = SystemInformation.PowerStatus; sb.Append("Battery: " + ps.BatteryChargeStatus + ", AC " + ps.PowerLineStatus + "\r\n"); } catch { }
+    sb.Append("Vendor detected: " + (Vendor.Asus ? "ASUS" : Vendor.Lenovo ? "Lenovo" : "other") + "  admin: " + Vendor.IsAdmin() + "\r\n");
+    try { foreach (var sc in Screen.AllScreens) sb.Append("Screen: " + sc.Bounds + (sc.Primary ? " primary" : "") + "\r\n"); } catch { }
+    return sb.ToString();
+  }
+}
+
 static class Themes {
   public static Theme Load() {
     var t = new Theme();

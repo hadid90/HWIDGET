@@ -1,5 +1,10 @@
 # Changelog
 
+## 7.4
+- **Fallback sensors**: readings the widget can't get itself (temperatures and fans on non-ASUS/Lenovo PCs, AMD/Intel GPUs, CPU power) are taken from LibreHardwareMonitor, OpenHardwareMonitor or HWiNFO (shared memory) when one of them is running. The card's tooltip says where a reading came from.
+- **Diagnostics** menu: Debug logging (also `--debug`), Save diagnostics report (to Desktop), Open log folder. `--report[=file]` writes a report and exits. Crashes are always logged.
+- Clearer hints on cards without a sensor.
+
 ## 7.3
 - **Double-click to switch** between slim (values only, no graphs) and the full size with graphs. Each mode remembers the size you last left it at, also after a restart (`full=` / `slim=` in the config). A drag, the edges and the close button are not affected.
 

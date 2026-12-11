@@ -19,6 +19,6 @@ $ms=New-Object IO.MemoryStream; $bw=New-Object IO.BinaryWriter $ms
 $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count); $off=6+16*$sizes.Count
 for($i=0;$i -lt $sizes.Count;$i++){ $s=$sizes[$i]; $b=if($s -ge 256){0}else{$s}; $bw.Write([byte]$b); $bw.Write([byte]$b); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([uint16]1); $bw.Write([uint16]32); $bw.Write([uint32]$imgs[$i].Length); $bw.Write([uint32]$off); $off+=$imgs[$i].Length }
 foreach($im in $imgs){ $bw.Write($im) }; $bw.Flush(); [IO.File]::WriteAllBytes("$dir\hwwidget.ico",$ms.ToArray())
-& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /win32icon:"$dir\hwwidget.ico" /out:"$dir\HWWidget.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll "$root\src\HWWidget.cs"
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /win32icon:"$dir\hwwidget.ico" /out:"$dir\HWWidget.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll /r:System.Core.dll "$root\src\HWWidget.cs"
 if ($LASTEXITCODE -eq 0) { Write-Host "Built $dir\HWWidget.exe" }
 exit $LASTEXITCODE

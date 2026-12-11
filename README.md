@@ -21,6 +21,7 @@ A small, always-on-top hardware monitor for Windows laptops. Keep it in a corner
 | GPU load, power, temperature, clock, limit reason | NVIDIA driver (NVML) |
 | VRAM, GPU shared memory | NVIDIA driver while active, Windows counters otherwise |
 | RAM, network, disk, battery | Windows |
+| Anything the above can't read on your PC | **Fallback**: LibreHardwareMonitor, OpenHardwareMonitor or HWiNFO, if one is running (see below) |
 
 GPU cards show **Off** when the GPU is switched off (Eco / iGPU-only mode), **Sleeping** when Windows has powered it down, **0%** when it's awake but unused, and **â€”** when there's no reading. Hover any card for an explanation.
 
@@ -68,13 +69,39 @@ powershell -ExecutionPolicy Bypass -File package.ps1   # -> dist\HWIDGET-<versio
 
 The whole app is one file, [`src/HWWidget.cs`](src/HWWidget.cs), written for C# 5 (the built-in compiler's level), WinForms + GDI+, no NuGet packages.
 
-Pushing a tag like `v7.2` makes the GitHub Actions workflow build the package and attach it to a release.
+Pushing a tag like `v7.4` makes the GitHub Actions workflow build the package and attach it to a release.
 
 ## Supported hardware
 
-- **GPU readings**: NVIDIA GPUs with a current driver. AMD/Intel GPUs: not yet.
-- **Fans and CPU temperature**: ASUS laptops (tested on a ROG Zephyrus G14) and Lenovo laptops with GameZone WMI (tested on a LOQ). Other brands show a dash on those cards.
-- Everything else works on any Windows 10/11 PC.
+Runs on Windows 10 (1903 or newer) and Windows 11, 64-bit, desktops and laptops. It needs the .NET Framework 4.8 that those versions already include.
+
+| Readings | Built in | Other PCs |
+|---|---|---|
+| CPU load and clock, RAM, network, disk | Any PC | |
+| CPU power | Any PC whose CPU exposes Windows' Energy Meter (most AMD Ryzen and Intel Core from the last few years) | fallback tool |
+| CPU temperature, fans | ASUS laptops (ATK ACPI, tested on a ROG Zephyrus G14) and Lenovo laptops with GameZone WMI (tested on a LOQ) | fallback tool |
+| GPU load, power, temperature, clock | NVIDIA GPUs (NVML) | AMD / Intel GPUs: fallback tool |
+| VRAM, GPU limit reason | NVIDIA GPUs | not available |
+| Battery | Laptops | desktops show a dash |
+
+### Fallback sensors
+
+Reading temperatures and fans on every motherboard needs a kernel driver, which HWIDGET deliberately doesn't ship. Instead, if one of these tools is running, HWIDGET takes whatever it can't read itself from there (checked in this order):
+
+1. **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)** (free, open source). Run it as administrator; HWIDGET reads its WMI sensors. Tick *Options → Run On Windows Startup* and *Start Minimized* to keep it in the background.
+2. **OpenHardwareMonitor**, same way (older, unmaintained).
+3. **[HWiNFO](https://www.hwinfo.com/)**: turn on *Settings → Shared Memory Support*. In the free version shared memory switches itself off after 12 hours until you turn it on again, so LibreHardwareMonitor is the better choice for always-on use.
+
+Hover a card to see where its reading comes from. Nothing is installed or started for you, and the built-in readers always come first.
+
+## Reporting a problem
+
+Right-click the widget (or the tray icon) → **Diagnostics**:
+
+- **Save diagnostics report (to Desktop)** writes one text file with your Windows version, PC model, CPU and GPU, which sensor sources worked, what every card shows and why, and your settings. No personal files, nothing is sent anywhere.
+- For problems that come and go, turn on **Debug logging** first (or start `HWWidget.exe --debug`), use the widget until the problem shows up, then save the report: it includes the last part of the log.
+
+Attach the file to an [issue](https://github.com/hadid90/HWIDGET/issues). Crashes are always written to `hwwidget-debug.log` next to the program, even with debug logging off. `HWWidget.exe --report=C:\path\report.txt` writes a report without opening the widget.
 
 ## License
 
