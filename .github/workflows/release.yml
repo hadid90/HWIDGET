@@ -32,7 +32,7 @@ jobs:
           $m = Select-String -Path src/HWWidget.cs -Pattern 'Version = "([0-9.]+)"' | Select-Object -First 1
           $ver = $m.Matches[0].Groups[1].Value
           $tag = "v$ver"
-          gh release view $tag --repo "${{ github.repository }}" *> $null
+          cmd /c "gh release view $tag --repo ${{ github.repository }} >nul 2>&1"
           $new = if ($LASTEXITCODE -eq 0) { 'false' } else { 'true' }
           $global:LASTEXITCODE = 0
           Write-Host "version $ver, release $tag exists: $(-not [bool]::Parse($new))"
