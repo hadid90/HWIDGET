@@ -28,4 +28,4 @@ Main machines: ASUS ROG Zephyrus G14 (`ZEPHYRUS`, NVIDIA RTX 4060, G-Helper) and
 - Desktop Commander's read_file/edit_block decode files in the ANSI code page (Arabic here): non-ASCII in .md shows garbled but the file is fine. Edit docs with UTF-8-aware tools.
 
 ## Release
-`package.ps1` → `dist\HWIDGET-<ver>.zip` (exe, icon, install/uninstall .cmd/.ps1, README.txt, LICENSE.txt). Or push a tag `v<ver>`: `.github/workflows/release.yml` builds on windows-latest and attaches the zip to a GitHub release. Never commit exe/zip/cfg (see .gitignore).
+`package.ps1` → `dist\HWIDGET-<ver>.zip` (exe, icon, install/uninstall .cmd/.ps1, README.txt, LICENSE.txt). `.github/workflows/release.yml` builds on windows-latest on every push; a push to main whose `App.Version` has no release yet publishes release `v<ver>` (tag created by the workflow, notes from CHANGELOG, zip attached). So releasing = bump the version + push to main. Pushing a tag `v<ver>` also works. Never commit exe/zip/cfg (see .gitignore).
